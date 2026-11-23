@@ -151,7 +151,7 @@ async function actualizaSoloFechaIngreso() {
             AND ven_eje_campana_id = $3
             AND ven_eje_telefono = TRIM($4)
             AND ven_eje_mes_venta_id = $5
-            AND ven_eje_rut_cliente = TRIM($6)
+            AND UPPER(ven_eje_rut_cliente) = UPPER(TRIM($6))
         `;
         const values = [
           fecha_ingreso,

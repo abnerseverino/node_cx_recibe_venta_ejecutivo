@@ -222,7 +222,7 @@ async function actualizaRegistro({ certificado, rut, fecha_contrato, beneficiari
       WHERE
         ven_eje_campana_id = ${campanaID} AND
         ven_eje_mes_venta_id = $4 AND
-        ven_eje_rut_cliente = $5;
+        UPPER(ven_eje_rut_cliente) = UPPER($5);
     `
     : `
       UPDATE genesys_backend.cx_venta_ejecutivo
@@ -233,7 +233,7 @@ async function actualizaRegistro({ certificado, rut, fecha_contrato, beneficiari
       WHERE
         ven_eje_campana_id = ${campanaID} AND
         ven_eje_mes_venta_id = $4 AND
-        ven_eje_rut_cliente = $5 AND
+        UPPER(ven_eje_rut_cliente) = UPPER($5) AND
         ven_eje_respuesta_estado NOT IN
         ('DUPLICADO','RECHAZA VENTA','CORTA',
          'RECHAZADA POR COMPRA EN CYBER','EXITOSO',
@@ -263,7 +263,7 @@ async function actualizaRegistro({ certificado, rut, fecha_contrato, beneficiari
       WHERE
         ven_eje_campana_id = ${campanaID} AND
         ven_eje_mes_venta_id = $2 AND
-        ven_eje_rut_cliente = $3;
+        UPPER(ven_eje_rut_cliente) = UPPER($3);
     `;
     await pool.query(query2, [beneficiarios, MesVentaID, rut, certificado, sucursal || null]);
   } catch (error) {

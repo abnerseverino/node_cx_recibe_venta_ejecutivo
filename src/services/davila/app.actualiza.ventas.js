@@ -248,7 +248,7 @@ const capturaLooker = async () => {
             WHERE
               ven_eje_campana_id IN (29, 37, 45) AND
               ven_eje_mes_venta_id = $4 AND
-              ven_eje_rut_cliente = $5;
+              UPPER(ven_eje_rut_cliente) = UPPER($5);
           `
             : `
             UPDATE genesys_backend.cx_venta_ejecutivo
@@ -259,7 +259,7 @@ const capturaLooker = async () => {
             WHERE
               ven_eje_campana_id IN (29, 37, 45) AND
               ven_eje_mes_venta_id = $4 AND
-              ven_eje_rut_cliente = $5 AND
+              UPPER(ven_eje_rut_cliente) = UPPER($5) AND
               ven_eje_respuesta_estado NOT IN
               ('DUPLICADO','RECHAZA VENTA','CORTA',
                'RECHAZADA POR COMPRA EN CYBER','EXITOSO',
@@ -288,7 +288,7 @@ const capturaLooker = async () => {
             WHERE
               ven_eje_campana_id IN (29, 37, 45) AND
               ven_eje_mes_venta_id = $2 AND
-              ven_eje_rut_cliente = $3;
+              UPPER(ven_eje_rut_cliente) = UPPER($3);
           `;
           const values2 = [beneficiarios, MesVentaID, rut, certificado];
           const result2 = await pool.query(query2, values2);

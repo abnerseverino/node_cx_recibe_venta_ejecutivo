@@ -353,7 +353,7 @@ async function leeGoogleSheet() {
               AND ven_eje_campana_id = $8
               AND ven_eje_telefono = TRIM($9)
               AND ven_eje_mes_venta_id = $10
-              AND ven_eje_rut_cliente = TRIM($11)
+              AND UPPER(ven_eje_rut_cliente) = UPPER(TRIM($11))
               AND COALESCE(ven_eje_respuesta_estado, '') NOT IN (
               'DUPLICADO','RECHAZA VENTA','CORTA',
               'RECHAZADA POR COMPRA EN CYBER',

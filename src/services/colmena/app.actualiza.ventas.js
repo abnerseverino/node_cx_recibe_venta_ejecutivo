@@ -149,7 +149,7 @@ async function actualizaRegistro({ rut, poliza, fechaEmision, MesVentaID }) {
       ven_eje_respuesta_fecha_contratacion = $2,
       ven_eje_respuesta_estado = 'EXITOSO'
     WHERE
-      ven_eje_rut_cliente = TRIM($3)
+      UPPER(ven_eje_rut_cliente) = UPPER(TRIM($3))
       AND ven_eje_campana_id = $4
       AND ven_eje_mes_venta_id = $5
       AND COALESCE(ven_eje_respuesta_estado, '') NOT IN
