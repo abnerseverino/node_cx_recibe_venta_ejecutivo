@@ -4,6 +4,7 @@ const { pool } = require("../../config/conexion");
 const puppeteer = require("puppeteer");
 const { convertirFecha } = require("../../helpers/dates");
 const querys = require("../../data/querys");
+const { aplicaRetractoPorBajas } = require("../../helpers/aplicaBajas");
 const { esPantallaLoginGoogle, notificaSesionVencida, marcaSesionOk } = require("../../helpers/alertaSesionGoogle");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -210,8 +211,17 @@ async function leerTablaCompleta(page, wrapperHandle, maxPaginas) {
  * davila. Si `forzar` es true (caso Bajas => RETRACTO), el UPDATE de estado
  * no respeta la protección de "no pisar estados finales" — a pedido
  * explícito, para que RETRACTO se aplique aunque la venta ya esté EXITOSO.
+ *
+ * Una baja (`forzar`) solo toca la venta que tiene ese certificado. A una venta
+ * que todavía no tiene certificado solo la toca si `aceptaSinCertificado`.
  */
-async function actualizaRegistro({ certificado, rut, fecha_contrato, beneficiarios, estado, MesVentaID, forzar, sucursal }) {
+async function actualizaRegistro({ certificado, rut, fecha_contrato, beneficiarios, estado, MesVentaID, forzar, sucursal, aceptaSinCertificado = false }) {
+  const filtroCertificado = forzar
+    ? `AND (TRIM(ven_eje_n_certificado::text) = $6
+         OR (COALESCE(TRIM(ven_eje_n_certificado::text), '') = '' AND $7::boolean))`
+    : "";
+  const paramsCertificado = forzar ? [String(certificado).trim(), aceptaSinCertificado] : [];
+
   const query1 = forzar
     ? `
       UPDATE genesys_backend.cx_venta_ejecutivo
@@ -222,7 +232,8 @@ async function actualizaRegistro({ certificado, rut, fecha_contrato, beneficiari
       WHERE
         ven_eje_campana_id = ${campanaID} AND
         ven_eje_mes_venta_id = $4 AND
-        UPPER(ven_eje_rut_cliente) = UPPER($5);
+        UPPER(ven_eje_rut_cliente) = UPPER($5)
+        ${filtroCertificado};
     `
     : `
       UPDATE genesys_backend.cx_venta_ejecutivo
@@ -241,7 +252,7 @@ async function actualizaRegistro({ certificado, rut, fecha_contrato, beneficiari
     `;
 
   try {
-    const result1 = await pool.query(query1, [fecha_contrato, beneficiarios, estado, MesVentaID, rut]);
+    const result1 = await pool.query(query1, [fecha_contrato, beneficiarios, estado, MesVentaID, rut, ...paramsCertificado]);
     console.log(
       `✅ Certificado ${certificado} Rut ${rut} → ${estado} (fecha=${fecha_contrato}, benef=${beneficiarios}): actualizados ${result1.rowCount}`
     );
@@ -263,9 +274,10 @@ async function actualizaRegistro({ certificado, rut, fecha_contrato, beneficiari
       WHERE
         ven_eje_campana_id = ${campanaID} AND
         ven_eje_mes_venta_id = $2 AND
-        UPPER(ven_eje_rut_cliente) = UPPER($3);
+        UPPER(ven_eje_rut_cliente) = UPPER($3)
+        ${filtroCertificado};
     `;
-    await pool.query(query2, [beneficiarios, MesVentaID, rut, certificado, sucursal || null]);
+    await pool.query(query2, [beneficiarios, MesVentaID, rut, certificado, sucursal || null, ...paramsCertificado]);
   } catch (error) {
     console.error(`❌ Error Query2 (beneficiarios/certificado) rut ${rut}:`, error.message);
   }
@@ -326,6 +338,24 @@ async function guardaBajaQueplan({ certificado, rut, fecha_contrato, fecha_baja,
     return false;
   }
 }
+
+// Certificados con baja informada: los de la tabla Bajas de esta lectura más
+// los ya registrados en cx_venta_ejecutivo_baja.
+async function obtieneCertificadosConBaja(filasBajas) {
+  const certificados = new Set(
+    filasBajas.filter((row) => row.length >= 12).map((row) => String(row[0]).trim())
+  );
+  const res = await pool.query(
+    `SELECT DISTINCT TRIM(ven_eje_baj_certificado::text) AS certificado
+     FROM genesys_backend.cx_venta_ejecutivo_baja
+     WHERE ven_eje_baj_organizacion = $1`,
+    [ORGANIZACION_BAJAS]
+  );
+  for (const r of res.rows) certificados.add(r.certificado);
+  return certificados;
+}
+
+const claveRut = (rut) => String(rut || "").trim().toUpperCase();
 
 const capturaLooker = async () => {
   let browser;
@@ -416,6 +446,7 @@ const capturaLooker = async () => {
       info.filasRaw.push(filaAObjeto(VENTAS_HEADERS, row));
     }
 
+    const ventas = [];
     for (const [certificado, info] of porCertificado) {
       let fecha_contrato;
       try {
@@ -436,6 +467,38 @@ const capturaLooker = async () => {
         });
       } else {
         console.warn(`⚠️ Certificado ${certificado}: no hay mes_venta para ${fecha_contrato}, no se guarda snapshot crudo.`);
+      }
+
+      ventas.push({
+        certificado,
+        info,
+        fecha_contrato,
+        delMes: String(mesVentaIdFila) === String(MesVentaID),
+        conBaja: false,
+      });
+    }
+
+    // Un rut puede tener varios certificados (p. ej. una venta duplicada que se
+    // da de baja). La venta del mes se actualiza con los certificados de ese
+    // mes y, si hay alguno vigente (sin baja), solo con los vigentes. Un
+    // certificado de otro mes solo la toca si está vigente y el rut no tiene
+    // ninguno propio en el mes.
+    const certificadosConBaja = await obtieneCertificadosConBaja(filasBajas);
+    const rutsConCertificadoDelMes = new Set();
+    const rutsConVigente = new Set();
+    for (const venta of ventas) {
+      venta.conBaja = certificadosConBaja.has(String(venta.certificado).trim());
+      if (!venta.delMes) continue;
+      rutsConCertificadoDelMes.add(claveRut(venta.info.rut));
+      if (!venta.conBaja) rutsConVigente.add(claveRut(venta.info.rut));
+    }
+
+    for (const { certificado, info, fecha_contrato, delMes, conBaja } of ventas) {
+      const clave = claveRut(info.rut);
+      if (!delMes && (conBaja || rutsConCertificadoDelMes.has(clave))) continue;
+      if (conBaja && rutsConVigente.has(clave)) {
+        console.log(`⏭️ Certificado ${certificado} Rut ${info.rut}: con baja, no actualiza la venta porque el rut tiene otro certificado vigente en el mes`);
+        continue;
       }
 
       await actualizaRegistro({
@@ -514,6 +577,9 @@ const capturaLooker = async () => {
         MesVentaID,
         forzar: true,
         sucursal,
+        aceptaSinCertificado:
+          !rutsConVigente.has(claveRut(rut)) &&
+          String(await mesVentaIdDeFecha(fecha_contrato)) === String(MesVentaID),
       });
     }
 
@@ -528,6 +594,9 @@ const capturaLooker = async () => {
     `;
     await pool.query(ajusteQuery, [MesVentaID]);
     console.log("✅ Ajuste final aplicado a ven_eje_venta_adicional");
+
+    // Bajas de cualquier mes (la corrida solo cubre el mes pedido).
+    await aplicaRetractoPorBajas({ organizacion: ORGANIZACION_BAJAS, campanas: [campanaID] });
   } catch (error) {
     console.error("❌ Error en la ejecución del script:", error.message);
   } finally {
